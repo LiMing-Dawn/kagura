@@ -59,8 +59,8 @@ int main(void) {
 EOF
 
 compile_bc() {
-  local out="$1"
-  "$CC" "${TARGET_ARGS[@]}" -O1 -fno-lto -emit-llvm -c "$TEST_DIR/test.c" -o "$out"
+  local out="$1" src="${2:-$TEST_DIR/test.c}"
+  "$CC" "${TARGET_ARGS[@]}" -O1 -fno-lto -emit-llvm -c "$src" -o "$out"
 }
 
 link_and_run() {
@@ -99,7 +99,7 @@ grep -Eq 'call i64 @kagura_vm_execute|call.*@kagura_vm_execute' "$TEST_DIR/vm.ll
   || die "VM pass did not replace protected_sum with a VM trampoline"
 link_and_run "$TEST_DIR/vm.ll" "$TEST_DIR/vm"
 
-log "Smoke: v0.4 strict policy (AES, string_split, aggressive, scoped)"
+log "Smoke: strict policy (AES, string_split, aggressive, scoped)"
 cat > "$TEST_DIR/kagura-v04.json" <<'EOF'
 {
   "profile": "CUSTOM",
@@ -140,5 +140,57 @@ python3 "$KAGURA_DRIVER" \
 got="$(qemu-aarch64 "$TEST_DIR/driver")"
 [[ "$got" == "KAGURA_TERMUX_SECRET_7E3B1A:100" ]] \
   || die "compiler driver runtime mismatch: '$got'"
+
+
+log "Smoke: production CUSTOM policy (all enabled passes and audit)"
+POLICY="$ROOT/ci/termux/kagura-global-profile.json"
+[[ -f "$POLICY" ]] || die "missing CI-only CUSTOM policy"
+qemu-aarch64 "$KAGURA_OPT" -kagura-config-check -kagura-config="$POLICY" -kagura-config-strict
+
+# The standalone VM smoke above explicitly enables VM by annotation;
+# the production profile intentionally keeps VM disabled.
+sed 's/, annotate("kagura_vm")//' "$TEST_DIR/test.c" > "$TEST_DIR/custom.c"
+compile_bc "$TEST_DIR/custom-base.bc" "$TEST_DIR/custom.c"
+AUDIT="$TEST_DIR/custom-audit.jsonl"
+qemu-aarch64 "$KAGURA_OPT" -O1 -kagura-config="$POLICY" -kagura-config-strict \
+  -kagura-audit -kagura-audit-out="$AUDIT" \
+  "$TEST_DIR/custom-base.bc" -o "$TEST_DIR/custom-obf.bc"
+[[ -s "$AUDIT" ]] || die "no audit output for CUSTOM policy"
+python3 - "$AUDIT" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    records = [json.loads(line) for line in f if line.strip()]
+results = [r for obj in records for r in obj.get("pass_results", [])]
+assert results, "no observed Kagura passes"
+assert any(r.get("status") == "changed" for r in results), "no actual IR transformations"
+print("Observed %d passes, changed %d" % (
+    len(results), sum(r.get("status") == "changed" for r in results)))
+PY
+if strings "$TEST_DIR/custom-obf.bc" | grep -Fq 'KAGURA_TERMUX_SECRET_7E3B1A'; then
+  die "CUSTOM policy left test marker in bitcode"
+fi
+link_and_run "$TEST_DIR/custom-obf.bc" "$TEST_DIR/custom"
+
+log "Smoke: CUSTOM policy with C++ virtual dispatch"
+cat > "$TEST_DIR/cpp.cpp" <<'EOF'
+#include <stdio.h>
+struct Base { virtual int value(int x) const { return x + 1; } virtual ~Base() = default; };
+struct Derived : Base { int value(int x) const override { return (x * 7) ^ 0x55; } };
+int main() {
+  Derived obj;
+  Base *ptr = &obj;
+  puts(ptr->value(3) == ((3 * 7) ^ 0x55) ? "CPP_OK" : "CPP_FAIL");
+  return 0;
+}
+EOF
+CXX="$NDK_PREBUILT/bin/aarch64-linux-android${ANDROID_API}-clang++"
+[[ -x "$CXX" ]] || CXX="$NDK_PREBUILT/bin/clang++"
+"$CXX" "${TARGET_ARGS[@]}" -O1 -fno-lto -emit-llvm -c "$TEST_DIR/cpp.cpp" -o "$TEST_DIR/cpp.bc"
+qemu-aarch64 "$KAGURA_OPT" -O1 -kagura-config="$POLICY" -kagura-config-strict \
+  "$TEST_DIR/cpp.bc" -o "$TEST_DIR/cpp-obf.bc"
+"$CXX" "${TARGET_ARGS[@]}" -O1 -static -fuse-ld=lld \
+  "$TEST_DIR/cpp-obf.bc" "$RUNTIME" -Wl,-z,max-page-size=16384 -o "$TEST_DIR/cpp"
+[[ "$(qemu-aarch64 "$TEST_DIR/cpp")" == "CPP_OK" ]] || die "CUSTOM C++ runtime mismatch"
 
 log "All smoke tests passed for $NDK_LABEL / LLVM $LLVM_VERSION"
