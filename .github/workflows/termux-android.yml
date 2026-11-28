@@ -12,12 +12,15 @@ on:
       - 'lib/**'
       - 'runtime/**'
       - 'tools/**'
+      - 'scripts/**'
+      - 'integration/**'
+      - 'tests/**'
   workflow_dispatch:
     inputs:
       ndk:
-        description: "NDK labels: all, one label, or comma-separated (e.g. r29,r30-beta2)"
+        description: "NDK labels: all, one label, or comma-separated (e.g. r29,r30)"
         required: true
-        default: "all"
+        default: "r29"
         type: string
       android_api:
         description: "Android API level used for the Termux/Bionic host binaries"
@@ -39,6 +42,9 @@ on:
       - 'lib/**'
       - 'runtime/**'
       - 'tools/**'
+      - 'scripts/**'
+      - 'integration/**'
+      - 'tests/**'
 
 permissions:
   contents: read
@@ -75,6 +81,11 @@ jobs:
           fi
 
           (("${#labels[@]}" > 0)) || { echo '::error::empty NDK matrix'; exit 1; }
+          for label in "${labels[@]}"; do
+            [[ " $KNOWN_NDKS " == *" $label "* ]] || { echo "::error::unsupported NDK: $label"; exit 1; }
+          done
+          [[ "$REQUESTED_API" =~ ^[0-9]+$ ]] || { echo "::error::invalid Android API: $REQUESTED_API"; exit 1; }
+          (( 10#$REQUESTED_API >= 24 && 10#$REQUESTED_API <= 99 )) || { echo "::error::Android API must be 24-99"; exit 1; }
           json="$(printf '%s\n' "${labels[@]}" | jq -R . | jq -sc .)"
           echo "ndks=$json" >> "$GITHUB_OUTPUT"
           echo "android_api=$REQUESTED_API" >> "$GITHUB_OUTPUT"
@@ -85,7 +96,7 @@ jobs:
     name: ${{ matrix.ndk }} / Termux arm64
     needs: matrix
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
