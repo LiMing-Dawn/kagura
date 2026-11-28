@@ -15,6 +15,9 @@ mkdir -p "$PKGROOT" "$ARTIFACTS"
 cp -a "$STAGE/." "$PKGROOT/"
 [[ -f "$PKGROOT/bin/kagura" ]] || { echo "error: missing new Kagura compiler driver" >&2; exit 1; }
 [[ -x "$PKGROOT/bin/kagura-opt" ]] || { echo "error: missing kagura-opt" >&2; exit 1; }
+[[ -s "$PKGROOT/lib/libkagura_runtime.a" ]] || { echo "error: missing Kagura runtime" >&2; exit 1; }
+[[ -s "$PKGROOT/share/kagura/metadata/kagura-version.txt" ]] || { echo "error: missing version metadata" >&2; exit 1; }
+
 
 mkdir -p "$PKGROOT/share/kagura/integration"
 cp -a "$ROOT/integration/android" "$PKGROOT/share/kagura/integration/"
@@ -23,12 +26,13 @@ cp -a "$ROOT/integration/cmake" "$PKGROOT/share/kagura/integration/"
 cat > "$PKGROOT/TERMUX.md" <<EOF
 # Kagura Termux bundle
 
+- Kagura: $KAGURA_VERSION
 - NDK: $NDK_LABEL
 - LLVM: $LLVM_VERSION
 - Android API used to build host tools: $ANDROID_API
 - Architecture: aarch64
 
-Kagura v0.4+ includes the Python 3.9+ \`bin/kagura\` compiler driver
+Kagura $KAGURA_VERSION includes the Python 3.9+ \`bin/kagura\` compiler driver
 as well as the static \`bin/kagura-opt\`. In Termux install Python:
 \`pkg install python\`
 
