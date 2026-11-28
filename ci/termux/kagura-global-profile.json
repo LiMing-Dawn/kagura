@@ -1,0 +1,45 @@
+{
+  "profile": "CUSTOM",
+  "passes": {
+    "ci": false,
+    "pac": false,
+    "str": false,
+    "str_aes": true,
+    "wstr": true,
+    "string_split": false,
+    "tamper": false,
+    "objc": false,
+    "jni": false,
+    "anti_debug": false,
+    "fsplit": false,
+    "genc": true,
+    "honey": false,
+    "sv": false,
+    "fla": true,
+    "bcf": true,
+    "sub": true,
+    "cse_break": false,
+    "co": true,
+    "vm": false,
+    "ibr": true,
+    "lt": false,
+    "bbr": true,
+    "dci": true,
+    "bbs": false,
+    "mvo": false,
+    "pe": false,
+    "telemetry": false,
+    "bbcheck": false,
+    "elt": false
+  },
+  "string": {
+    "aggressive": true,
+    "scoped": true
+  },
+  "tuning": {
+    "bcf_prob": 20,
+    "bcf_iter": 1,
+    "sub_iter": 1,
+    "dci_prob": 10
+  }
+}
