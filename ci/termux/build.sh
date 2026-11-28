@@ -52,14 +52,22 @@ git -C "$LLVM_SRC" checkout --detach FETCH_HEAD
 # The file format has changed across NDK generations, so accept full 40-hex SHAs
 # listed after the base revision and ignore duplicates/unknown commits.
 mapfile -t EXTRA_REVS < <(grep -Eo '[0-9a-f]{40}' "$INFO" | awk -v base="$BASE_REV" '$0 != base' | awk '!seen[$0]++')
-for rev in "${EXTRA_REVS[@]:-}"; do
+SKIPPED_REVS=()
+APPLIED_REVS=()
+for rev in "${EXTRA_REVS[@]}"; do
   log "Trying Android cherry-pick $rev"
   if git -C "$LLVM_SRC" fetch --depth=1 origin "$rev" >/dev/null 2>&1; then
-    git -C "$LLVM_SRC" cherry-pick --no-commit FETCH_HEAD || {
+    if git -C "$LLVM_SRC" cherry-pick --no-commit FETCH_HEAD; then
+      APPLIED_REVS+=("$rev")
+    else
       git -C "$LLVM_SRC" cherry-pick --abort >/dev/null 2>&1 || true
       git -C "$LLVM_SRC" reset --hard HEAD
-      log "Skipping non-clean cherry-pick $rev"
-    }
+      SKIPPED_REVS+=("$rev")
+      echo "::warning::LLVM cherry-pick failed: $rev" >&2
+    fi
+  else
+    SKIPPED_REVS+=("$rev")
+    echo "::warning::LLVM cherry-pick unavailable: $rev" >&2
   fi
 done
 
@@ -69,7 +77,12 @@ NDK_TC="$NDK_ROOT/build/cmake/android.toolchain.cmake"
 log "Building minimal LLVM development tree for Android/Bionic AArch64"
 cmake -S "$LLVM_SRC/llvm" -B "$LLVM_BUILD" -G Ninja   -DCMAKE_TOOLCHAIN_FILE="$NDK_TC"   -DANDROID_ABI=arm64-v8a   -DANDROID_PLATFORM="android-${ANDROID_API}"   -DANDROID_STL=c++_static   -DCMAKE_BUILD_TYPE=Release   -DLLVM_TARGETS_TO_BUILD=AArch64   -DLLVM_ENABLE_PROJECTS=""   -DLLVM_ENABLE_RUNTIMES=""   -DLLVM_INCLUDE_TESTS=OFF   -DLLVM_INCLUDE_EXAMPLES=OFF   -DLLVM_INCLUDE_BENCHMARKS=OFF   -DLLVM_INCLUDE_DOCS=OFF   -DLLVM_ENABLE_TERMINFO=OFF   -DLLVM_ENABLE_ZLIB=OFF   -DLLVM_ENABLE_ZSTD=OFF   -DLLVM_ENABLE_LIBXML2=OFF   -DLLVM_ENABLE_LIBEDIT=OFF   -DLLVM_BUILD_TOOLS=ON   -DLLVM_BUILD_UTILS=ON   -DLLVM_INSTALL_UTILS=ON   -DLLVM_ENABLE_PIC=ON   -DLLVM_ENABLE_RTTI=OFF   -DLLVM_ENABLE_EH=OFF   -DLLVM_ENABLE_ASSERTIONS=OFF   -DLLVM_BUILD_LLVM_DYLIB=OFF   -DLLVM_LINK_LLVM_DYLIB=OFF
 
-cmake --build "$LLVM_BUILD" --target   LLVMSupport LLVMCore LLVMAnalysis LLVMTransformUtils LLVMPasses   LLVMIRReader LLVMBitReader LLVMBitWriter -- -j"$(nproc)"
+# Kagura v0.5.0's TargetMachine requires the AArch64 code generation backend.
+cmake --build "$LLVM_BUILD" --target \
+  LLVMSupport LLVMCore LLVMAnalysis LLVMTransformUtils LLVMPasses \
+  LLVMIRReader LLVMBitReader LLVMBitWriter LLVMTarget LLVMMC \
+  LLVMAArch64Info LLVMAArch64Desc LLVMAArch64CodeGen \
+  --parallel "$(nproc)"
 
 LLVM_DIR="$LLVM_BUILD/lib/cmake/llvm"
 [[ -f "$LLVM_DIR/LLVMConfig.cmake" ]] || die "LLVMConfig.cmake not produced"
@@ -105,7 +118,9 @@ if (( LLVM_MAJOR < 17 || LLVM_MAJOR > 22 )); then
 fi
 log "Detected LLVM version: $LLVM_CONFIG_VERSION"
 
-log "Building Kagura static kagura-opt + runtime"
+KAGURA_VERSION="$(awk '$1=="project(kagura" && $2=="VERSION" {print $3; exit}' "$ROOT/CMakeLists.txt")"
+[[ "$KAGURA_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "cannot detect Kagura version"
+log "Building Kagura $KAGURA_VERSION static kagura-opt + runtime"
 cmake -S "$ROOT" -B "$KAGURA_BUILD" -G Ninja   -DCMAKE_TOOLCHAIN_FILE="$NDK_TC"   -DANDROID_ABI=arm64-v8a   -DANDROID_PLATFORM="android-${ANDROID_API}"   -DANDROID_STL=c++_static   -DCMAKE_BUILD_TYPE=Release   -DLLVM_DIR="$LLVM_DIR"   -DCMAKE_EXE_LINKER_FLAGS="-static -Wl,-z,max-page-size=16384"   -DKAGURA_BUILD_TESTS=OFF   -DKAGURA_BITCODE_TOOLS=ON   -DKAGURA_FORCE_STATIC_PLUGIN=ON   -DKAGURA_PCH=OFF   -DKAGURA_USE_CACHE=OFF
 
 cmake --build "$KAGURA_BUILD" --target kagura-opt kagura_runtime -- -j"$(nproc)"
@@ -129,6 +144,12 @@ cp "$INFO" "$STAGE/share/kagura/metadata/clang_source_info.md"
 printf '%s\n' "$NDK_LABEL" > "$STAGE/share/kagura/metadata/ndk-version.txt"
 printf '%s\n' "$ANDROID_API" > "$STAGE/share/kagura/metadata/android-api.txt"
 printf '%s\n' "$BASE_REV" > "$STAGE/share/kagura/metadata/llvm-base-revision.txt"
+printf '%s\n' "$KAGURA_VERSION" > "$STAGE/share/kagura/metadata/kagura-version.txt"
+printf '%s\n' "${APPLIED_REVS[@]}" > "$STAGE/share/kagura/metadata/applied-llvm-patches.txt"
+printf '%s\n' "${SKIPPED_REVS[@]}" > "$STAGE/share/kagura/metadata/skipped-llvm-patches.txt"
+if (( ${#SKIPPED_REVS[@]} > 0 )); then
+  echo "::warning::${#SKIPPED_REVS[@]} LLVM cherry-picks skipped; inspect package metadata and run smoke tests" >&2
+fi
 printf '%s\n' "$LLVM_CONFIG_VERSION" > "$STAGE/share/kagura/metadata/llvm-version.txt"
 printf '%s\n' "$(git -C "$ROOT" rev-parse HEAD)" > "$STAGE/share/kagura/metadata/kagura-commit.txt"
 
@@ -140,6 +161,7 @@ NDK_ROOT=$(printf '%q' "$NDK_ROOT")
 LLVM_BUILD=$(printf '%q' "$LLVM_BUILD")
 LLVM_DIR=$(printf '%q' "$LLVM_DIR")
 LLVM_VERSION=$(printf '%q' "$LLVM_CONFIG_VERSION")
+KAGURA_VERSION=$(printf '%q' "$KAGURA_VERSION")
 LLVM_MAJOR=$(printf '%q' "$LLVM_MAJOR")
 STAGE=$(printf '%q' "$STAGE")
 KAGURA_OPT=$(printf '%q' "$KAGURA_OPT")
